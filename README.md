@@ -2,6 +2,8 @@
 
 # Portproof MCP
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-portproofas-portproof-mcp-c061b4fb/badge.svg)](https://www.tensorblock.co/mcp/servers/github-portproofas-portproof-mcp-c061b4fb)
+
 [![MCP Badge](https://lobehub.com/badge/mcp/portproofas-portproof-mcp)](https://lobehub.com/mcp/portproofas-portproof-mcp)
 
 **Connect your agent to Portproof.**
