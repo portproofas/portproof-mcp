@@ -71,7 +71,12 @@ var ID_PREFIXES = [
   "pvd",
   "pga",
   "plc",
-  "pdu"
+  "pdu",
+  "tkt",
+  "tkm",
+  "tka",
+  "scd",
+  "rnc"
 ];
 var ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 var prefixSet = /* @__PURE__ */ new Set(ID_PREFIXES);
@@ -96,14 +101,19 @@ var ROTATION_INTERVAL_MIN_S = 60;
 var ROTATION_INTERVAL_MAX_S = 86400;
 var TELEMETRY_HOURS_MIN = 72;
 var EXCLUSIVITY = "modem+sim+credentials";
+var SCOPES = ["ports:read", "ports:write", "billing:read", "webhooks:write", "kyb:write", "digital:read", "digital:write", "support:read", "support:write"];
 var RECEIPT_ALG = "Ed25519";
 var WELL_KNOWN_KEYS_PATH = "/.well-known/portproof-keys.json";
+var TOPUP_MIN_CENTS = 300;
+var TOPUP_MAX_CENTS = 5e5;
 var PRODUCT_KINDS = ["port", "bandwidth", "topup", "sms", "esim"];
 var PRODUCT_TERMS = ["monthly", "weekly", "daily", "gb", "none"];
 var CUSTOMER_SUPPLY_KINDS = ["owned", "generic_pool", "mock"];
 var EVIDENCE_LEVELS = ["signed", "observed"];
 var PORT_NETWORKS = ["own", "partner"];
 var PAYMENT_METHODS = ["stripe", "coingate", "nowpayments", "wallet", "bank_transfer", "mock"];
+var MACHINE_PAYMENT_METHODS = ["x402", "stripe_mpp"];
+var PAYMENT_PROVIDERS = ["stripe", "coingate", "nowpayments", "bank_transfer", "mock", "wallet", ...MACHINE_PAYMENT_METHODS];
 var ORDER_STATUSES = [
   "draft",
   "awaiting_payment",
@@ -116,6 +126,17 @@ var ORDER_STATUSES = [
   "cancelled",
   "refunded"
 ];
+var LEDGER_TYPES = [
+  "charge",
+  "credit_sla",
+  "credit_support",
+  "refund",
+  "payout",
+  "topup",
+  "order_debit",
+  "affiliate_credit",
+  "adjustment"
+];
 var TRAFFIC_MOBILE_COUNTRIES = ["US", "GB", "FR", "NL", "PL", "GE"];
 var TRAFFIC_PROTOCOLS = ["http", "socks5"];
 var OPS_PRINCIPALS = ["admin-key", "claude", "codex"];
@@ -126,6 +147,7 @@ var IsoDateTime = /* @__PURE__ */ z.string().datetime({ offset: true });
 var CountryCode = /* @__PURE__ */ z.string().regex(/^[A-Z]{2}$/, "ISO-3166 alpha-2");
 var MccMnc = /* @__PURE__ */ z.string().regex(/^\d{5,6}$/, "MCC+MNC");
 var Cents = /* @__PURE__ */ z.number().int().min(0);
+var SignedCents = /* @__PURE__ */ z.number().int();
 var Currency = /* @__PURE__ */ z.enum(["EUR", "USD"]);
 var Cidr = /* @__PURE__ */ z.string().regex(/^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$|^[0-9a-fA-F:]+(\/\d{1,3})?$/, "IPv4/IPv6 CIDR");
 function idSchema(prefix) {
@@ -151,6 +173,7 @@ var SubscriptionState = /* @__PURE__ */ z.enum(["active", "grace", "suspended", 
 var RequestedBy = /* @__PURE__ */ z.enum(["manual", "api", "token", "schedule", "health", "migration"]);
 var RotationReason = /* @__PURE__ */ z.enum(["ok", "carrier_sticky", "attach_timeout", "driver_error", "cooldown"]);
 var SiteStatus = /* @__PURE__ */ z.enum(["provisioning", "live", "degraded", "offline"]);
+var ScopeSchema = /* @__PURE__ */ z.enum(SCOPES);
 var SkuSchema = /* @__PURE__ */ z.enum(SKUS);
 var ProductSku = /* @__PURE__ */ z.string().regex(/^[a-z0-9][a-z0-9-]{1,63}$/, "lower-case slug");
 var PortNetwork = /* @__PURE__ */ z.enum(PORT_NETWORKS);
@@ -181,8 +204,21 @@ var ModemDeviceFacts = /* @__PURE__ */ z2.object({
   os_profile: /* @__PURE__ */ z2.boolean().nullable()
 });
 var ModemDeviceFeatures = /* @__PURE__ */ ModemDeviceFacts.extend({ reported_at: /* @__PURE__ */ z2.string().datetime() });
+var PortFeatureLevel = /* @__PURE__ */ z2.enum(["none", "some", "all"]);
+var level = /* @__PURE__ */ PortFeatureLevel.nullable();
+var PortFeatureLevels = /* @__PURE__ */ z2.object({
+  ipv4: level,
+  ipv6: level,
+  openvpn: level,
+  os_profile: level
+}).describe("Per feature: none, some or all of the free ports have it; null when not reported. The exact counts are not published.");
+var PortStockLevels = /* @__PURE__ */ PortFeatureLevels.extend({ native_ipv6: /* @__PURE__ */ z2.boolean().nullable(), reported_at: /* @__PURE__ */ z2.string().datetime() }).describe("Features of the plan's free ports: none, some or all of them have each one (null when not reported), and when the network last reported it. The exact counts are not published.");
 
 import { z as z8 } from "zod";
+
+var ORDER_NUMBER_RE = /^PP-\d{4}-\d{6,}$/;
+
+var RENEWS_BY = ["card", "wallet", "none"];
 
 import { z as z7 } from "zod";
 
@@ -284,6 +320,7 @@ var DigitalDetails = /* @__PURE__ */ z4.object({
   phone_number_prefix: /* @__PURE__ */ z4.string().nullable().optional(),
   calls_unlimited: /* @__PURE__ */ z4.boolean().optional(),
   voice_note: /* @__PURE__ */ z4.string().nullable().optional(),
+  premium: /* @__PURE__ */ z4.object({ plan: /* @__PURE__ */ z4.enum(["data", "calls_data"]), months: /* @__PURE__ */ z4.number().int().positive(), numbers_included: /* @__PURE__ */ z4.number().int().positive(), number_country: CountryCode }).optional(),
   service_name: /* @__PURE__ */ z4.string().nullable().optional(),
   duration_days: /* @__PURE__ */ z4.number().int().positive().nullable().optional(),
   billing_period: /* @__PURE__ */ z4.literal("monthly").nullable().optional()
@@ -307,6 +344,10 @@ var SupplyHealth = /* @__PURE__ */ z6.enum(["ok", "degraded", "down", "unknown"]
 var OrderStatus = /* @__PURE__ */ z6.enum(ORDER_STATUSES);
 var OrderItemStatus = /* @__PURE__ */ z6.enum(["pending", "provisioning", "fulfilled", "failed", "refunded", "held"]);
 var PaymentMethod = /* @__PURE__ */ z6.enum(PAYMENT_METHODS);
+var PaymentProvider = /* @__PURE__ */ z6.enum(PAYMENT_PROVIDERS);
+var PaymentStatus = /* @__PURE__ */ z6.enum(["pending", "succeeded", "failed", "refunded", "expired"]);
+var CustomerStatus = /* @__PURE__ */ z6.enum(["active", "suspended", "closed"]);
+var LedgerEntryType = /* @__PURE__ */ z6.enum(LEDGER_TYPES);
 var PriceTier = /* @__PURE__ */ z6.object({ min_qty: /* @__PURE__ */ z6.number().int().min(1).max(1e5), unit_cents: Cents });
 var SkuSnapshot = /* @__PURE__ */ z6.object({
   sku: ProductSku,
@@ -322,7 +363,8 @@ var SkuSnapshot = /* @__PURE__ */ z6.object({
   supply_kind: CustomerSupplyKind,
   gb_per_unit: /* @__PURE__ */ z6.number().finite().positive().optional(),
   digital_details: /* @__PURE__ */ DigitalDetails.nullable().optional(),
-  modem_features: /* @__PURE__ */ ModemStockFeatures.nullable().optional(),
+  modem_features: /* @__PURE__ */ ModemStockFeatures.nullable().optional().describe("Null in customer answers: the exact device counts are not published; read `port_features`."),
+  port_features: /* @__PURE__ */ PortStockLevels.nullable().optional(),
   options: /* @__PURE__ */ PortOrderSnapshotOptions.optional()
 });
 
@@ -409,7 +451,10 @@ var Port = /* @__PURE__ */ z8.object({
   modem_features: /* @__PURE__ */ ModemDeviceFeatures.nullable().optional(),
   capabilities: /* @__PURE__ */ PortCapabilitiesDto.nullable().optional(),
   renewal: /* @__PURE__ */ PortRenewal.nullable().optional(),
-  rotation_url: /* @__PURE__ */ z8.string().url().nullable().optional()
+  renews_by: /* @__PURE__ */ z8.enum(RENEWS_BY).optional(),
+  next_charge_at: /* @__PURE__ */ IsoDateTime.nullable().optional(),
+  rotation_url: /* @__PURE__ */ z8.string().url().nullable().optional(),
+  credential_version: /* @__PURE__ */ z8.number().int().min(1).optional().describe("Goes up whenever the host, port, login or password of either connection set changes; the same number `PUT /v1/ports/{id}/credentials` returns as `version`. Compare the pair (`id`, `credential_version`): when it changed, read the credentials again. Shown to read-only keys too.")
 });
 var RotatePendingResponse = /* @__PURE__ */ z8.object({ rotation_id: /* @__PURE__ */ idSchema("rot"), status: /* @__PURE__ */ z8.literal("pending") });
 var RotationScheduleRequest = /* @__PURE__ */ z8.object({
@@ -465,9 +510,6 @@ import { z as z12 } from "zod";
 import { z as z11 } from "zod";
 
 import { z as z10 } from "zod";
-
-var ORDER_NUMBER_RE = /^PP-\d{4}-\d{6,}$/;
-
 var OrderNumber = /* @__PURE__ */ z10.string().regex(ORDER_NUMBER_RE, "PP-YYYY-NNNNNN");
 var ANALYTICS_REF_RE = /^[0-9a-f]{20}$/;
 var FulfilmentCredentials = /* @__PURE__ */ z10.object({
@@ -554,9 +596,11 @@ var TrafficInfo = /* @__PURE__ */ z11.object({
   expires_at: /* @__PURE__ */ IsoDateTime.nullable(),
   enabled: /* @__PURE__ */ z11.boolean(),
   last_synced_at: /* @__PURE__ */ IsoDateTime.nullable(),
+  created_at: /* @__PURE__ */ IsoDateTime.nullable().optional(),
   credentials: /* @__PURE__ */ TrafficCredentials.nullable(),
   credential_state: /* @__PURE__ */ z11.enum(["confirmed", "uncertain", "observed"]).optional(),
   credential_observed_at: /* @__PURE__ */ IsoDateTime.nullable().optional(),
+  credentials_reset_at: /* @__PURE__ */ IsoDateTime.nullable().optional(),
   operation: /* @__PURE__ */ z11.object({ id: /* @__PURE__ */ z11.string(), action: /* @__PURE__ */ z11.string(), state: /* @__PURE__ */ z11.string(), submitted_at: /* @__PURE__ */ IsoDateTime.nullable(), observed_at: /* @__PURE__ */ IsoDateTime.nullable(), error_code: /* @__PURE__ */ z11.string().nullable() }).nullable().optional(),
   meter: /* @__PURE__ */ z11.object({ used_mb: /* @__PURE__ */ z11.number().finite().nonnegative().nullable(), cap_gb: /* @__PURE__ */ z11.number().finite().nonnegative().nullable(), observed_at: /* @__PURE__ */ IsoDateTime.nullable(), attempted_at: /* @__PURE__ */ IsoDateTime.nullable(), stale: /* @__PURE__ */ z11.boolean(), error_code: /* @__PURE__ */ z11.string().nullable(), source: /* @__PURE__ */ z11.literal("provider_raw_pak") }).optional(),
   availability: /* @__PURE__ */ z11.object({ can_connect: /* @__PURE__ */ z11.boolean(), status: /* @__PURE__ */ z11.enum(["available", "unavailable", "unknown"]), reason: /* @__PURE__ */ z11.string().nullable(), provider_enabled: /* @__PURE__ */ z11.boolean().nullable() }).optional(),
@@ -719,17 +763,302 @@ var UsagePoint = /* @__PURE__ */ z14.object({
 var UsageResponse = /* @__PURE__ */ z14.object({ data: /* @__PURE__ */ z14.array(UsagePoint) });
 
 import { z as z15 } from "zod";
-var ProblemDetails = /* @__PURE__ */ z15.object({
-  type: /* @__PURE__ */ z15.string().url().or(/* @__PURE__ */ z15.literal("about:blank")),
-  title: /* @__PURE__ */ z15.string(),
-  status: /* @__PURE__ */ z15.number().int().min(100).max(599),
-  detail: /* @__PURE__ */ z15.string().optional(),
-  instance: /* @__PURE__ */ z15.string().optional(),
-  code: /* @__PURE__ */ z15.string().min(1),
-  retry_after: /* @__PURE__ */ z15.number().int().min(0).optional(),
-  errors: /* @__PURE__ */ z15.array(/* @__PURE__ */ z15.object({ path: /* @__PURE__ */ z15.string(), message: /* @__PURE__ */ z15.string() })).optional(),
-  current_revision: /* @__PURE__ */ z15.number().int().min(1).optional()
+var ApiKey = /* @__PURE__ */ z15.object({
+  id: /* @__PURE__ */ idSchema("key"),
+  project_id: /* @__PURE__ */ idSchema("prj"),
+  prefix: /* @__PURE__ */ z15.string().min(1),
+  scopes: /* @__PURE__ */ z15.array(ScopeSchema),
+  expires_at: /* @__PURE__ */ IsoDateTime.nullable(),
+  last_used_at: /* @__PURE__ */ IsoDateTime.nullable(),
+  revoked_at: /* @__PURE__ */ IsoDateTime.nullable(),
+  created_at: IsoDateTime
 });
+
+import { z as z16 } from "zod";
+var ProblemNext = /* @__PURE__ */ z16.object({
+  operation_id: /* @__PURE__ */ z16.string().min(1).optional(),
+  method: /* @__PURE__ */ z16.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).optional(),
+  path: /* @__PURE__ */ z16.string().min(1).optional(),
+  hint: /* @__PURE__ */ z16.string().min(1)
+});
+var ProblemDetails = /* @__PURE__ */ z16.object({
+  type: /* @__PURE__ */ z16.string().url().or(/* @__PURE__ */ z16.literal("about:blank")),
+  title: /* @__PURE__ */ z16.string(),
+  status: /* @__PURE__ */ z16.number().int().min(100).max(599),
+  detail: /* @__PURE__ */ z16.string().optional(),
+  instance: /* @__PURE__ */ z16.string().optional(),
+  code: /* @__PURE__ */ z16.string().min(1),
+  retry_after: /* @__PURE__ */ z16.number().int().min(0).optional(),
+  errors: /* @__PURE__ */ z16.array(/* @__PURE__ */ z16.object({ path: /* @__PURE__ */ z16.string(), message: /* @__PURE__ */ z16.string() })).optional(),
+  current_revision: /* @__PURE__ */ z16.number().int().min(1).optional(),
+  next: /* @__PURE__ */ ProblemNext.optional(),
+  shortfall_cents: /* @__PURE__ */ z16.number().int().min(1).optional()
+});
+
+import { z as z19 } from "zod";
+
+import { z as z18 } from "zod";
+
+import { z as z17 } from "zod";
+var WalletBrowserDiagnosticEvent = /* @__PURE__ */ z17.enum([
+  "wallet_auth_opened",
+  "wallet_provider_selected",
+  "wallet_connected",
+  "wallet_connection_cancelled",
+  "wallet_connection_failed",
+  "wallet_signature_rejected",
+  "wallet_checkout_resumed"
+]);
+var WalletDiagnosticEvent = /* @__PURE__ */ z17.enum([
+  ...WalletBrowserDiagnosticEvent.options,
+  "wallet_challenge_issued",
+  "wallet_auth_failed",
+  "wallet_verification_failed",
+  "wallet_authenticated",
+  "wallet_linked",
+  "wallet_unlinked",
+  "wallet_reauthenticated"
+]);
+
+var BrowserJourneyEvent = /* @__PURE__ */ z18.enum([
+  "page_view",
+  "product_selected",
+  "pricing_viewed",
+  "setup_guide_opened",
+  "checkout_viewed",
+  "checkout_step_viewed",
+  "payment_method_selected",
+  "payment_handoff",
+  "help_requested",
+  "invoice_returned"
+]);
+var JourneyEventName = /* @__PURE__ */ z18.enum([
+  ...BrowserJourneyEvent.options,
+  ...WalletDiagnosticEvent.options,
+  "signup",
+  "sign_in",
+  "pool_configuration_saved",
+  "pool_configuration_retired",
+  "pool_connections_generated",
+  "connection_tested",
+  "first_traffic",
+  "cart_updated",
+  "checkout_created",
+  "checkout_failed",
+  "payment_confirmed",
+  "payment_failed",
+  "order_cancelled",
+  "consent_changed",
+  "preferences_updated",
+  "note_added",
+  "followup_planned",
+  "followup_sent",
+  "followup_suppressed",
+  "followup_unknown",
+  "coupon_issued"
+]);
+var AttributionPath = /* @__PURE__ */ z18.string().max(200).regex(/^\/[A-Za-z0-9\-._~!$&'()*+,;=:@%/]*$/);
+var AttributionHost = /* @__PURE__ */ z18.string().max(253).regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
+var AttributionTag = /* @__PURE__ */ z18.string().regex(/^[a-z0-9._+~-](?:[a-z0-9 ._+~-]{0,78}[a-z0-9._+~-])?$/);
+var SignupClient = /* @__PURE__ */ z18.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9 ._+/()-]{0,79}$/);
+
+var Email = /* @__PURE__ */ z19.string().trim().toLowerCase().email().max(254);
+var ReferralCode = /* @__PURE__ */ z19.string().trim().toUpperCase().regex(/^[A-Z0-9-]{4,32}$/, "4-32 letters, digits or dashes");
+var Locale = /* @__PURE__ */ z19.string().regex(/^[a-z]{2}(-[A-Z]{2})?$/, "BCP-47 like en or lt-LT");
+var Customer = /* @__PURE__ */ z19.object({
+  id: /* @__PURE__ */ idSchema("cus"),
+  org_id: /* @__PURE__ */ idSchema("org"),
+  email: /* @__PURE__ */ Email.nullable(),
+  email_verified: /* @__PURE__ */ z19.boolean(),
+  name: /* @__PURE__ */ z19.string().nullable(),
+  locale: Locale,
+  referral_code: ReferralCode,
+  marketing_opt_in: /* @__PURE__ */ z19.boolean(),
+  weekly_news_opt_in: /* @__PURE__ */ z19.boolean().optional(),
+  status: CustomerStatus,
+  created_at: IsoDateTime
+});
+var dropInvalid = (field) => field.optional().catch(void 0);
+var SignupAttributionField = /* @__PURE__ */ z19.object({
+  landing_path: /* @__PURE__ */ dropInvalid(AttributionPath),
+  referrer_host: /* @__PURE__ */ dropInvalid(AttributionHost),
+  utm_source: /* @__PURE__ */ dropInvalid(AttributionTag),
+  utm_medium: /* @__PURE__ */ dropInvalid(AttributionTag),
+  utm_campaign: /* @__PURE__ */ dropInvalid(AttributionTag)
+}).optional().catch(void 0).describe("Optional. Where the visit that creates the account began: first page path, referring host, utm_source, utm_medium, utm_campaign. Invalid values are dropped; the account is created either way.");
+var ACCOUNT_TERMS = "Required, and `true` only when the account holder has accepted the terms of service.";
+var CreateAccountRequest = /* @__PURE__ */ z19.object({
+  accept_terms: /* @__PURE__ */ z19.literal(true).describe(ACCOUNT_TERMS),
+  terms_version: /* @__PURE__ */ z19.string().trim().min(1).max(40).optional(),
+  client: /* @__PURE__ */ SignupClient.optional().catch(void 0).describe("Optional. The program's name, kept with the sign-up record: 1 to 80 letters, digits, spaces and ._+/()-. An invalid value is dropped; the account is created either way."),
+  locale: /* @__PURE__ */ Locale.optional(),
+  attribution: SignupAttributionField
+});
+var CreateAccountResponse = /* @__PURE__ */ z19.object({
+  customer: Customer,
+  api_key: /* @__PURE__ */ z19.string().min(1).describe("The secret key, shown once. It holds every scope."),
+  key: /* @__PURE__ */ ApiKey.pick({ id: true, prefix: true, scopes: true, created_at: true, expires_at: true }),
+  project_id: /* @__PURE__ */ idSchema("prj"),
+  start: /* @__PURE__ */ z19.string().url()
+});
+
+import { z as z20 } from "zod";
+var BillingAddress = /* @__PURE__ */ z20.object({
+  line1: /* @__PURE__ */ z20.string().trim().min(1).max(200),
+  line2: /* @__PURE__ */ z20.string().trim().max(200).nullable().default(null),
+  city: /* @__PURE__ */ z20.string().trim().min(1).max(120),
+  postal_code: /* @__PURE__ */ z20.string().trim().min(1).max(20),
+  country: CountryCode
+});
+var VatId = /* @__PURE__ */ z20.string().trim().toUpperCase().regex(/^[A-Z]{2}[A-Z0-9]{2,12}$/, "EU VAT id like LT123456789");
+
+import { z as z22 } from "zod";
+
+import { z as z21 } from "zod";
+var WalletLedgerEntry = /* @__PURE__ */ z21.object({
+  id: /* @__PURE__ */ z21.string().min(1),
+  type: LedgerEntryType,
+  amount_cents: SignedCents,
+  balance_after_cents: /* @__PURE__ */ SignedCents.nullable(),
+  ref_type: /* @__PURE__ */ z21.string().nullable(),
+  ref_id: /* @__PURE__ */ z21.string().nullable(),
+  description: /* @__PURE__ */ z21.string().nullable(),
+  item_kinds: /* @__PURE__ */ z21.array(ProductKind).optional(),
+  port_id: /* @__PURE__ */ idSchema("prt").nullable().optional(),
+  created_at: IsoDateTime
+});
+var WalletResponse = /* @__PURE__ */ z21.object({
+  balance_cents: SignedCents,
+  currency: Currency,
+  cap_cents: /* @__PURE__ */ z21.number().int().min(0),
+  entries: /* @__PURE__ */ z21.array(WalletLedgerEntry),
+  next_cursor: /* @__PURE__ */ z21.string().nullable().default(null)
+});
+var TopupPaymentMethod = /* @__PURE__ */ z21.enum(["stripe", "coingate", "nowpayments", "bank_transfer", "mock"]);
+var Topup = /* @__PURE__ */ z21.object({
+  id: /* @__PURE__ */ idSchema("pay"),
+  kind: /* @__PURE__ */ z21.literal("topup"),
+  amount_cents: /* @__PURE__ */ z21.number().int().min(TOPUP_MIN_CENTS),
+  currency: Currency,
+  provider: TopupPaymentMethod,
+  provider_ref: /* @__PURE__ */ z21.string().min(1),
+  status: /* @__PURE__ */ z21.enum(["pending", "succeeded", "failed", "refunded", "expired"]),
+  created_at: IsoDateTime
+});
+
+var CouponCode = /* @__PURE__ */ z22.string().trim().toUpperCase().regex(/^[A-Z0-9-]{3,32}$/, "coupon code");
+var OrgBilling = /* @__PURE__ */ z22.object({
+  legal_name: /* @__PURE__ */ z22.string().trim().min(2).max(200),
+  country: CountryCode,
+  vat_id: /* @__PURE__ */ VatId.nullable(),
+  billing_address: /* @__PURE__ */ BillingAddress.nullable()
+}).partial();
+var CheckoutTopup = /* @__PURE__ */ z22.object({
+  amount_cents: /* @__PURE__ */ z22.number().int().min(TOPUP_MIN_CENTS).max(TOPUP_MAX_CENTS),
+  payment_method: /* @__PURE__ */ z22.enum(["stripe", "coingate", "nowpayments", "mock"])
+});
+var CheckoutRequest = /* @__PURE__ */ z22.object({
+  payment_method: PaymentMethod,
+  topup: /* @__PURE__ */ CheckoutTopup.optional().describe(`Only with \`payment_method: wallet\`. When the balance is below the total, the order is created and one payment page opens for this top-up (${TOPUP_MIN_CENTS} to ${TOPUP_MAX_CENTS} cents, at least what the balance is short by). Once it is paid, the order is paid from the wallet and the rest stays on the balance; the answer has the shape of the top-up's method, with its \`redirect_url\`. When the balance already covers the total no page opens and nothing is added.`),
+  expected_subtotal_cents: /* @__PURE__ */ Cents.max(Number.MAX_SAFE_INTEGER).optional(),
+  coupon_code: /* @__PURE__ */ CouponCode.optional(),
+  org_billing: /* @__PURE__ */ OrgBilling.optional(),
+  accept_terms: /* @__PURE__ */ z22.literal(true, { errorMap: () => ({ message: "accept the terms, the acceptable-use policy and the immediate start of the service" }) }),
+  terms_version: /* @__PURE__ */ z22.string().trim().min(1).max(40).optional(),
+  auto_renew: /* @__PURE__ */ z22.boolean().optional().describe("Monthly partner-network ports in the order only (weekly and 24-hour ports are never charged to a card). Absent or `true`: auto-renew stays on; when card renewals are switched on for the shop, with `stripe` the card paid with is saved for renewals, under the sentence the card payment page shows with its required terms box (the sum of the ports' fixed renewal prices, charged before each renewal); otherwise no card is saved. `false`: while card renewals are switched on, those ports are delivered with auto-renew off and no card is saved; while they are off the field is ignored, as is any card.")
+});
+var BankInstructions = /* @__PURE__ */ z22.object({
+  iban: /* @__PURE__ */ z22.string().min(15),
+  bic: /* @__PURE__ */ z22.string().min(8).max(11),
+  beneficiary: /* @__PURE__ */ z22.string().min(1),
+  reference: /* @__PURE__ */ z22.string().min(1),
+  amount_cents: Cents,
+  currency: Currency,
+  amount: /* @__PURE__ */ z22.string().min(1)
+});
+var TopupRedirectResponse = /* @__PURE__ */ z22.object({ topup: Topup, redirect_url: /* @__PURE__ */ z22.string().url() });
+var TopupBankResponse = /* @__PURE__ */ z22.object({ topup: Topup, bank: BankInstructions });
+var TopupResponse = /* @__PURE__ */ z22.discriminatedUnion("method", [
+  /* @__PURE__ */ TopupRedirectResponse.extend({ method: /* @__PURE__ */ z22.literal("stripe") }),
+  /* @__PURE__ */ TopupRedirectResponse.extend({ method: /* @__PURE__ */ z22.literal("coingate") }),
+  /* @__PURE__ */ TopupRedirectResponse.extend({ method: /* @__PURE__ */ z22.literal("nowpayments") }),
+  /* @__PURE__ */ TopupRedirectResponse.extend({ method: /* @__PURE__ */ z22.literal("mock") }),
+  /* @__PURE__ */ TopupBankResponse.extend({ method: /* @__PURE__ */ z22.literal("bank_transfer") })
+]);
+
+import { z as z23 } from "zod";
+var PaymentStatusResponse = /* @__PURE__ */ z23.object({
+  id: /* @__PURE__ */ idSchema("pay"),
+  kind: /* @__PURE__ */ z23.enum(["order", "topup"]),
+  status: PaymentStatus,
+  amount_cents: /* @__PURE__ */ z23.number().int(),
+  currency: Currency,
+  method: PaymentProvider,
+  redirect_url: /* @__PURE__ */ z23.string().url().nullable().describe("The hosted payment page while the payment is `pending`; null once it is not."),
+  order_id: /* @__PURE__ */ idSchema("ord").nullable(),
+  created_at: IsoDateTime,
+  confirmed_at: /* @__PURE__ */ IsoDateTime.nullable(),
+  refused_tries: /* @__PURE__ */ z23.number().int().min(0).default(0).describe("Card tries the card service refused for this payment; 0 when none. Counted since the field was added."),
+  last_refused_at: /* @__PURE__ */ IsoDateTime.nullable().default(null).describe("When the latest refused card try was reported; null when none.")
+});
+
+import { z as z24 } from "zod";
+var SUPPORT_TICKET_STATUSES = ["open", "waiting_customer", "solved"];
+var SUPPORT_SOURCES = ["web", "api", "telegram"];
+var SUPPORT_EVENT_TYPES = ["status_changed", "looking_into_it", "holder_changed", "proposal", "proposal_decided", "owner_action", "erased"];
+var SUPPORT_TOPICS = ["payment", "delivery", "port", "other"];
+var SUPPORT_REF_PREFIXES = ["ord", "pay", "prt", "key"];
+var SUPPORT_LIMITS = {
+  new_tickets_per_day: 5,
+  messages_per_hour: 30,
+  message_chars: 4e3,
+  open_tickets: 20,
+  subject_chars: 140,
+  refs: 4
+};
+var SUPPORT_SECRET_MASK = "[hidden]";
+var withoutNul = (value) => !value.includes("\0");
+var SupportMessageText = /* @__PURE__ */ z24.string().trim().min(1).max(SUPPORT_LIMITS.message_chars).refine(withoutNul, "Invalid character").describe(`1 to ${SUPPORT_LIMITS.message_chars} characters. Secret-shaped text (a password, key or token) is stored replaced by ${SUPPORT_SECRET_MASK}.`);
+var SupportTicketView = /* @__PURE__ */ z24.object({
+  id: /* @__PURE__ */ idSchema("tkt"),
+  number: /* @__PURE__ */ z24.string().describe("T-0001"),
+  subject: /* @__PURE__ */ z24.string(),
+  topic: /* @__PURE__ */ z24.enum(SUPPORT_TOPICS),
+  status: /* @__PURE__ */ z24.enum(SUPPORT_TICKET_STATUSES),
+  source: /* @__PURE__ */ z24.enum(SUPPORT_SOURCES),
+  refs: /* @__PURE__ */ z24.array(/* @__PURE__ */ z24.string()),
+  context: /* @__PURE__ */ z24.object({ page_path: /* @__PURE__ */ z24.string().optional(), problem_code: /* @__PURE__ */ z24.string().optional() }),
+  unread: /* @__PURE__ */ z24.boolean().describe("True when a reply arrived after you last read the ticket."),
+  created_at: IsoDateTime,
+  last_message_at: IsoDateTime,
+  solved_at: /* @__PURE__ */ IsoDateTime.nullable()
+});
+var SUPPORT_ATTACHMENT_TYPES = ["image/png", "image/jpeg"];
+var SUPPORT_ATTACHMENT_LIMITS = { per_message: 3, bytes: 1024 * 1024, per_hour: 30, per_day: 60, per_account: 300 };
+var SupportAttachmentView = /* @__PURE__ */ z24.object({
+  id: /* @__PURE__ */ idSchema("tka"),
+  content_type: /* @__PURE__ */ z24.enum(SUPPORT_ATTACHMENT_TYPES),
+  size_bytes: /* @__PURE__ */ z24.number().int().positive(),
+  created_at: IsoDateTime
+});
+var SUPPORT_AUTHORS = ["customer", "support", "assistant", "system"];
+var SupportMessageView = /* @__PURE__ */ z24.object({
+  id: /* @__PURE__ */ idSchema("tkm"),
+  ticket_id: /* @__PURE__ */ idSchema("tkt"),
+  kind: /* @__PURE__ */ z24.enum(["message", "event"]),
+  author: /* @__PURE__ */ z24.enum(SUPPORT_AUTHORS),
+  text: /* @__PURE__ */ z24.string().nullable(),
+  secret_hidden: /* @__PURE__ */ z24.boolean().describe(`True when secret-shaped text was replaced by ${SUPPORT_SECRET_MASK} before the message was stored.`),
+  event: /* @__PURE__ */ z24.object({ type: /* @__PURE__ */ z24.enum(SUPPORT_EVENT_TYPES), from: /* @__PURE__ */ z24.enum(SUPPORT_TICKET_STATUSES).nullable(), to: /* @__PURE__ */ z24.enum(SUPPORT_TICKET_STATUSES).nullable() }).nullable().describe("Set on event rows: a status change names from and to."),
+  client_message_id: /* @__PURE__ */ z24.string().nullable(),
+  created_at: IsoDateTime,
+  attachments: /* @__PURE__ */ z24.array(SupportAttachmentView).optional().describe("The screenshots sent with the message.")
+});
+var SupportTicketResponse = /* @__PURE__ */ z24.object({ ticket: SupportTicketView });
+var CreateSupportTicketResponse = /* @__PURE__ */ z24.object({ ticket: SupportTicketView, message: SupportMessageView });
+var SupportMessageResponse = /* @__PURE__ */ z24.object({ ticket: SupportTicketView, message: SupportMessageView });
+var SupportTicketsResponse = /* @__PURE__ */ z24.object({ data: /* @__PURE__ */ z24.array(SupportTicketView), next_cursor: /* @__PURE__ */ z24.string().nullable() });
+var SupportMessagesResponse = /* @__PURE__ */ z24.object({ data: /* @__PURE__ */ z24.array(SupportMessageView), has_more: /* @__PURE__ */ z24.boolean() });
 
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 function canonicalize(value) {
@@ -798,7 +1127,7 @@ function trafficSnapshotGbPerUnit(snapshot) {
 }
 
 var SERVER_NAME = "portproof";
-var SERVER_VERSION = "0.2.4";
+var SERVER_VERSION = "0.2.6";
 var USER_AGENT = `portproof-mcp/${SERVER_VERSION}`;
 var DEFAULT_API_URL = "https://api.portproof.org";
 var DEFAULT_TIMEOUT_MS = 3e4;
@@ -856,6 +1185,8 @@ var ApiProblemError = class _ApiProblemError extends Error {
       if (p.instance !== void 0) body.instance = p.instance;
       if (p.retry_after !== void 0) body.retry_after = p.retry_after;
       if (p.errors !== void 0) body.errors = p.errors;
+      if (p.next !== void 0) body.next = p.next;
+      if (p.shortfall_cents !== void 0) body.shortfall_cents = p.shortfall_cents;
       return new _ApiProblemError(body);
     }
     if (json && typeof json === "object" && typeof json.code === "string") {
@@ -903,7 +1234,6 @@ var ApiClient = class {
   baseUrl;
   wellKnownKeysUrl;
   shopOrigin;
-  hasApiKey;
   apiKey;
   fetchImpl;
   timeoutMs;
@@ -913,10 +1243,15 @@ var ApiClient = class {
     this.wellKnownKeysUrl = apiOrigin(this.baseUrl) + WELL_KNOWN_KEYS_PATH;
     this.shopOrigin = shopOrigin(this.baseUrl);
     this.apiKey = opts.apiKey;
-    this.hasApiKey = Boolean(opts.apiKey);
     this.fetchImpl = opts.fetchImpl ?? globalThis.fetch;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.warn = opts.warn ?? ((m) => console.error(`[portproof-mcp] ${m}`));
+  }
+  get hasApiKey() {
+    return Boolean(this.apiKey);
+  }
+  useApiKey(key) {
+    this.apiKey = key;
   }
   async request(method, path, opts = {}) {
     const url = new URL((opts.root ? apiOrigin(this.baseUrl) : this.baseUrl) + path);
@@ -928,12 +1263,12 @@ var ApiClient = class {
       "user-agent": USER_AGENT
     };
     const auth = opts.auth ?? "required";
-    if (this.apiKey) headers.authorization = `Bearer ${this.apiKey}`;
+    if (auth !== "none" && this.apiKey) headers.authorization = `Bearer ${this.apiKey}`;
     else if (auth === "required") {
       throw ApiProblemError.local(
         "config_missing",
         "PORTPROOF_API_KEY is not set",
-        "This tool needs a customer API key. Set PORTPROOF_API_KEY (pk_live_...) in the MCP server environment."
+        "This tool needs a customer API key. Set PORTPROOF_API_KEY (pk_live_...) in the MCP server environment, or make a new account with create_account (it asks the user first)."
       );
     }
     if (opts.body !== void 0) headers["content-type"] = "application/json";
@@ -1024,9 +1359,10 @@ var ApiClient = class {
     }
     return { kind: "receipt", receipt: this.lenient(Receipt, r.data, label) };
   }
-  async renewPort(portId, idempotencyKey) {
+  async renewPort(portId, idempotencyKey, expectedEndsAt) {
     const r = await this.request("POST", `/ports/${encodeURIComponent(portId)}/renew`, {
-      idempotencyKey
+      idempotencyKey,
+      ...expectedEndsAt === void 0 ? {} : { body: { expected_ends_at: expectedEndsAt } }
     });
     return this.lenient(Subscription, r.data, "POST /ports/{id}/renew");
   }
@@ -1074,6 +1410,47 @@ var ApiClient = class {
     const r = await this.request("POST", "/traffic/buy", { body, idempotencyKey });
     return this.lenient(TrafficBuyResponse, r.data, "POST /traffic/buy");
   }
+  async createAccount(body) {
+    const r = await this.request("POST", "/accounts", { body, auth: "none" });
+    return this.lenient(CreateAccountResponse, r.data, "POST /accounts");
+  }
+  async getCheckoutMethods() {
+    const r = await this.request("GET", "/checkout/methods", { auth: "optional" });
+    const data = r.data;
+    return { methods: data.methods, kinds: data.kinds ?? {} };
+  }
+  async createTopup(body, idempotencyKey) {
+    const r = await this.request("POST", "/wallet/topup", { body, idempotencyKey });
+    return this.lenient(TopupResponse, r.data, "POST /wallet/topup");
+  }
+  async getPayment(paymentId) {
+    const r = await this.request("GET", `/payments/${encodeURIComponent(paymentId)}`);
+    return this.lenient(PaymentStatusResponse, r.data, "GET /payments/{id}");
+  }
+  async getWallet() {
+    const r = await this.request("GET", "/wallet");
+    return this.lenient(WalletResponse, r.data, "GET /wallet");
+  }
+  async createTicket(body) {
+    const r = await this.request("POST", "/support/tickets", { body });
+    return this.lenient(CreateSupportTicketResponse, r.data, "POST /support/tickets");
+  }
+  async listTickets(query) {
+    const r = await this.request("GET", "/support/tickets", { query });
+    return this.lenient(SupportTicketsResponse, r.data, "GET /support/tickets");
+  }
+  async getTicket(ticketId) {
+    const r = await this.request("GET", `/support/tickets/${encodeURIComponent(ticketId)}`);
+    return this.lenient(SupportTicketResponse, r.data, "GET /support/tickets/{id}");
+  }
+  async listTicketMessages(ticketId, query) {
+    const r = await this.request("GET", `/support/tickets/${encodeURIComponent(ticketId)}/messages`, { query });
+    return this.lenient(SupportMessagesResponse, r.data, "GET /support/tickets/{id}/messages");
+  }
+  async replyTicket(ticketId, body) {
+    const r = await this.request("POST", `/support/tickets/${encodeURIComponent(ticketId)}/messages`, { body });
+    return this.lenient(SupportMessageResponse, r.data, "POST /support/tickets/{id}/messages");
+  }
   async getUsage(query) {
     const r = await this.request("GET", "/usage", { query });
     return this.lenient(UsageResponse, r.data, "GET /usage");
@@ -1090,128 +1467,176 @@ function parseJson(text) {
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-import { z as z16 } from "zod";
-var CountryCode2 = z16.string().regex(/^[A-Z]{2}$/, "ISO-3166 alpha-2");
-var IsoDateTime2 = z16.iso.datetime({ offset: true });
-var ProductSku2 = z16.string().regex(/^[a-z0-9][a-z0-9-]{1,63}$/, "lower-case slug");
-var Term2 = z16.enum(Term.options);
-var UsageGranularity2 = z16.enum(UsageGranularity.options);
-var PortNetwork2 = z16.enum(PORT_NETWORKS);
+import { z as z25 } from "zod";
+var CountryCode2 = z25.string().regex(/^[A-Z]{2}$/, "ISO-3166 alpha-2");
+var IsoDateTime2 = z25.iso.datetime({ offset: true });
+var ProductSku2 = z25.string().regex(/^[a-z0-9][a-z0-9-]{1,63}$/, "lower-case slug");
+var Term2 = z25.enum(Term.options);
+var UsageGranularity2 = z25.enum(UsageGranularity.options);
+var PortNetwork2 = z25.enum(PORT_NETWORKS);
 function idSchema2(prefix) {
-  return z16.templateLiteral([prefix, "_", z16.string()]).refine((v) => isId(v, prefix), { message: `expected ${prefix}_<ULID>` });
+  return z25.templateLiteral([prefix, "_", z25.string()]).refine((v) => isId(v, prefix), { message: `expected ${prefix}_<ULID>` });
 }
-var IdempotencyKey = z16.string().min(1).max(255).regex(/^[\x21-\x7e]+$/, "printable ASCII without whitespace");
+var IdempotencyKey = z25.string().min(1).max(255).regex(/^[\x21-\x7e]+$/, "printable ASCII without whitespace");
 var ConfirmFields = {
-  confirm: z16.boolean().describe(
+  confirm: z25.boolean().describe(
     "Must be exactly true. Set it only after the user has agreed to this specific action."
   ),
   idempotency_key: IdempotencyKey.describe(
     "Caller-chosen unique key (e.g. a UUID). Re-sending the same key with the same input replays the stored result instead of acting twice."
   )
 };
-var Confirmation = z16.object(ConfirmFields);
-var SearchInventoryInput = z16.object({
+var Confirmation = z25.object(ConfirmFields);
+var SearchInventoryInput = z25.object({
   country: CountryCode2.optional().describe('ISO-3166 alpha-2, e.g. "LT"'),
-  carrier: z16.string().min(1).optional().describe("Carrier name filter, exactly as search_inventory returns it")
+  carrier: z25.string().min(1).optional().describe("Carrier name filter, exactly as search_inventory returns it")
 });
 var PortSku = ProductSku2.describe('SKU from get_pricing (field skus), e.g. "lt-4g"');
-var QuoteInput = z16.object({
+var QuoteInput = z25.object({
   sku: PortSku,
   term: Term2,
-  quantity: z16.number().int().min(1).max(1e3)
+  quantity: z25.number().int().min(1).max(1e3)
 });
-var BuyPortInput = z16.object({
+var BuyPortInput = z25.object({
   sku: PortSku,
   term: Term2,
   carrier_id: idSchema2("car").optional().describe("Pin a carrier (from search_inventory); omit for any"),
-  auto_renew: z16.boolean().optional(),
+  auto_renew: z25.boolean().optional(),
   ...ConfirmFields
 });
-var ListPortsInput = z16.object({
-  limit: z16.number().int().min(1).max(200).optional().describe("Page size, default 50"),
-  cursor: z16.string().min(1).optional().describe("next_cursor from the previous page")
+var ListPortsInput = z25.object({
+  limit: z25.number().int().min(1).max(200).optional().describe("Page size, default 50"),
+  cursor: z25.string().min(1).optional().describe("next_cursor from the previous page")
 });
-var PortIdInput = z16.object({ port_id: idSchema2("prt") });
-var RotateInput = z16.object({
+var PortIdInput = z25.object({ port_id: idSchema2("prt") });
+var RotateInput = z25.object({
   port_id: idSchema2("prt"),
   ...ConfirmFields
 });
-var RenewPortInput = z16.object({
+var RenewPortInput = z25.object({
   port_id: idSchema2("prt"),
+  expected_ends_at: IsoDateTime2.optional().describe(
+    "Optional: the end of the term you read (subscription.ends_at from get_port). When the term already moved (the auto-renew ran), the renewal is refused with conflict (409) and nothing is charged"
+  ),
   ...ConfirmFields
 });
-var SetAutoRenewInput = z16.object({
+var SetAutoRenewInput = z25.object({
   port_id: idSchema2("prt"),
-  enabled: z16.boolean().describe(
+  enabled: z25.boolean().describe(
     "true = renew from the wallet before the term ends; false = the port ends at the end of its term"
   ),
   ...ConfirmFields
 });
-var SetRotationScheduleInput = z16.object({
+var SetRotationScheduleInput = z25.object({
   port_id: idSchema2("prt"),
-  interval_s: z16.number().int().refine((v) => v === 0 || v >= ROTATION_INTERVAL_MIN_S && v <= ROTATION_INTERVAL_MAX_S, {
+  interval_s: z25.number().int().refine((v) => v === 0 || v >= ROTATION_INTERVAL_MIN_S && v <= ROTATION_INTERVAL_MAX_S, {
     message: `interval_s must be 0 (sticky) or ${ROTATION_INTERVAL_MIN_S}..${ROTATION_INTERVAL_MAX_S}`
   }).describe(
     "0 = sticky (no scheduled rotation), otherwise seconds between rotations (60..86400)"
   ),
   ...ConfirmFields
 });
-var ReceiptIdInput = z16.object({
+var ReceiptIdInput = z25.object({
   receipt_id: idSchema2("rot").describe("Rotation record id (equals the rotation id, rot_...)")
 });
-var GetUsageInput = z16.object({
+var GetUsageInput = z25.object({
   port_id: idSchema2("prt"),
   from: IsoDateTime2.optional().describe("ISO 8601 UTC, default: API default window"),
   to: IsoDateTime2.optional(),
   granularity: UsageGranularity2.optional().describe("minute | hour | day (default hour)")
 });
-var EmptyInput = z16.object({});
+var EmptyInput = z25.object({});
 var MOBILE_COUNTRIES_TEXT = TRAFFIC_MOBILE_COUNTRIES.map((c) => c === "GE" ? "GE = Georgia (country)" : c).join(", ");
-var TrafficPoolField = z16.enum(["mobile", "residential", "best"]).describe(`mobile = 4G/5G carrier modems (${MOBILE_COUNTRIES_TEXT}); residential = opt-in peer devices in the countries list_countries reports online now; best = whichever is available`);
-var TrafficCountryField = z16.string().regex(/^([a-z]{2}|any)$/i).describe('ISO-3166 alpha-2 (e.g. "GB") or "any"; see list_countries for what is online now');
-var TrafficRotationField = z16.enum(["auto5", "auto10", "auto20", "auto60", "ondemand", "sticky"]).describe("auto5|auto10|auto20|auto60 = new IP every N minutes; ondemand = new IP on every connection; sticky = keep the same device for the session (the carrier may still change its IP)");
-var BuildProxyUrlInput = z16.object({
+var TrafficPoolField = z25.enum(["mobile", "residential", "best"]).describe(`mobile = 4G/5G carrier modems (${MOBILE_COUNTRIES_TEXT}); residential = opt-in peer devices in the countries list_countries reports online now; best = whichever is available`);
+var TrafficCountryField = z25.string().regex(/^([a-z]{2}|any)$/i).describe('ISO-3166 alpha-2 (e.g. "GB") or "any"; see list_countries for what is online now');
+var TrafficRotationField = z25.enum(["auto5", "auto10", "auto20", "auto60", "ondemand", "sticky"]).describe("auto5|auto10|auto20|auto60 = new IP every N minutes; ondemand = new IP on every connection; sticky = keep the same device for the session (the carrier may still change its IP)");
+var BuildProxyUrlInput = z25.object({
   pool: TrafficPoolField,
   country: TrafficCountryField,
   rotation: TrafficRotationField,
-  session: z16.string().regex(/^[a-z0-9_]{1,64}$/).optional().describe("Session name, a-z 0-9 _ only. Optional: a stable one is derived for sticky."),
-  protocol: z16.enum(["http", "socks5"]).optional().describe("Default http"),
-  reveal_password: z16.boolean().optional().describe("Default false: the URL comes back with the password masked. Set true only when the user needs the working URL.")
+  session: z25.string().regex(/^[a-z0-9_]{1,64}$/).optional().describe("Session name, a-z 0-9 _ only. Optional: a stable one is derived for sticky."),
+  protocol: z25.enum(["http", "socks5"]).optional().describe("Default http"),
+  reveal_password: z25.boolean().optional().describe("Default false: the URL comes back with the password masked. Set true only when the user needs the working URL.")
 });
-var TestConnectionInput = z16.object({
+var TestConnectionInput = z25.object({
   pool: TrafficPoolField.default("best").describe(`${TrafficPoolField.description ?? ""}. Default best`),
   country: TrafficCountryField.default("any").describe('ISO-3166 alpha-2 (e.g. "GB") or "any". Default any; see list_countries for what is online now'),
   rotation: TrafficRotationField
 });
-var BuyTrafficInput = z16.object({
-  gb: z16.number().int().min(1).max(1e3).optional().describe("Whole GB to add to the balance. Omit when trial is true."),
-  trial: z16.boolean().optional().describe("Buy the one-off trial instead (once per customer; get_pricing, field traffic.trial, gives its GB and price)."),
-  accept_terms: z16.boolean().optional().describe(
+var BuyTrafficInput = z25.object({
+  gb: z25.number().int().min(1).max(1e3).optional().describe("Whole GB to add to the balance. Omit when trial is true."),
+  trial: z25.boolean().optional().describe("Buy the one-off trial instead (once per customer; get_pricing, field traffic.trial, gives its GB and price)."),
+  accept_terms: z25.boolean().optional().describe(
     "Must be exactly true: the user accepts the terms (https://portproof.org/legal/terms), the acceptable-use policy (https://portproof.org/legal/aup) and the immediate start of the service. Ask the user; the API refuses a purchase without it."
   ),
   ...ConfirmFields
 });
-var PortSummary = z16.object({
+var ACCOUNT_TERMS_SENTENCE = CreateAccountRequest.shape.accept_terms.description ?? "";
+var CreateAccountInput = z25.object({
+  accept_terms: z25.boolean().optional().describe(`${ACCOUNT_TERMS_SENTENCE} Ask the account holder; the terms are at https://portproof.org/legal/terms.`),
+  new_account: z25.boolean().optional().describe("Must be true to make another account while this server already has an API key; omit it otherwise."),
+  confirm: ConfirmFields.confirm,
+  idempotency_key: IdempotencyKey.describe(
+    "Caller-chosen unique key (e.g. a UUID), required like on every tool that changes something. The API keeps no replay for account creation: a second call makes a second, empty account."
+  )
+});
+var CreateTopupInput = z25.object({
+  amount_cents: z25.number().int().min(TOPUP_MIN_CENTS).max(TOPUP_MAX_CENTS).describe(`Euro cents to add to the wallet, ${TOPUP_MIN_CENTS} to ${TOPUP_MAX_CENTS}; after insufficient_funds, at least its shortfall_cents.`),
+  payment_method: z25.enum(TopupPaymentMethod.options).optional().describe("A payment method usable now. When it is missing or not usable now, the tool opens nothing and answers with the methods usable now."),
+  ...ConfirmFields
+});
+var PaymentIdInput = z25.object({
+  payment_id: idSchema2("pay").describe("payment_id from create_topup (pay_...)")
+});
+var TicketId = idSchema2("tkt").describe("Ticket id from create_ticket or list_tickets (tkt_...)");
+var TicketText = z25.string().trim().min(1).max(SUPPORT_LIMITS.message_chars).describe(`1 to ${SUPPORT_LIMITS.message_chars} characters. Never paste passwords, API keys or proxy credentials: secret-shaped text is stored as ${SUPPORT_SECRET_MASK}.`);
+var TicketMessageKey = z25.string().min(1).max(100).regex(/^[A-Za-z0-9._:-]+$/, "letters, digits and . _ : - only").describe("Caller-chosen unique key such as a UUID (letters, digits and . _ : -, at most 100), sent as client_message_id: the same key with the same text returns the stored message instead of a second one; the same key with another text is message_id_conflict.");
+var TicketRef = z25.string().refine((v) => SUPPORT_REF_PREFIXES.some((prefix) => isId(v, prefix)), { message: "expected an ord_, pay_, prt_ or key_ id" });
+var CreateTicketInput = z25.object({
+  topic: z25.enum(SUPPORT_TOPICS).describe("payment = payment or invoice; delivery = delivery or connection problem; port = a private port; other = something else"),
+  subject: z25.string().trim().min(1).max(SUPPORT_LIMITS.subject_chars).optional().describe("Short title; defaults to the start of the text."),
+  text: TicketText,
+  refs: z25.array(TicketRef).max(SUPPORT_LIMITS.refs).optional().describe("Ids of this account the problem is about: order (ord_), payment (pay_), port (prt_) or API key (key_)."),
+  confirm: ConfirmFields.confirm,
+  idempotency_key: TicketMessageKey
+});
+var ListTicketsInput = z25.object({
+  status: z25.enum(SUPPORT_TICKET_STATUSES).optional().describe("open = waiting for our answer; waiting_customer = we answered; solved"),
+  limit: z25.number().int().min(1).max(200).optional().describe("Page size, default 50"),
+  cursor: z25.string().min(1).max(512).optional().describe("next_cursor from the previous page")
+});
+var GetTicketInput = z25.object({
+  ticket_id: TicketId,
+  after: idSchema2("tkm").optional().describe("Id of the last message you have (tkm_...): only later ones are returned"),
+  limit: z25.number().int().min(1).max(200).optional().describe("Messages per page, default 50")
+});
+var ReplyTicketInput = z25.object({
+  ticket_id: TicketId,
+  text: TicketText,
+  confirm: ConfirmFields.confirm,
+  idempotency_key: TicketMessageKey
+});
+var PortSummary = z25.object({
   id: idSchema2("prt"),
-  label: z16.string(),
+  label: z25.string(),
   network: PortNetwork2,
-  state: z16.string(),
-  site_code: z16.string().optional(),
-  country: z16.string(),
-  carrier: z16.string(),
-  ip_stack: z16.string(),
-  egress_v4: z16.string().nullable(),
-  egress_v6_prefix: z16.string().nullable(),
-  rotation_interval_s: z16.number().int(),
-  last_rotation_at: z16.string().nullable(),
-  usage_today_bytes: z16.number().int().nullable(),
-  daily_cap_bytes: z16.number().int().nullable(),
-  uptime_30d_pct: z16.number().nullable(),
-  subscription_ends_at: z16.string().nullable(),
-  auto_renew: z16.boolean().nullable(),
-  operator: z16.enum(["owned", "partner"]),
-  evidence: z16.enum(["signed", "observed"]),
-  attestation: z16.enum(["signed", "observed"])
+  state: z25.string(),
+  site_code: z25.string().optional(),
+  country: z25.string(),
+  carrier: z25.string(),
+  ip_stack: z25.string(),
+  egress_v4: z25.string().nullable(),
+  egress_v6_prefix: z25.string().nullable(),
+  rotation_interval_s: z25.number().int(),
+  last_rotation_at: z25.string().nullable(),
+  usage_today_bytes: z25.number().int().nullable(),
+  daily_cap_bytes: z25.number().int().nullable(),
+  uptime_30d_pct: z25.number().nullable(),
+  subscription_ends_at: z25.string().nullable(),
+  auto_renew: z25.boolean().nullable(),
+  operator: z25.enum(["owned", "partner"]),
+  evidence: z25.enum(["signed", "observed"]),
+  attestation: z25.enum(["signed", "observed"])
 });
 
 function jsonResult(payload) {
@@ -1228,6 +1653,130 @@ function errorFromUnknown(err) {
   const message = err instanceof Error ? err.message : String(err);
   return localError("unexpected_response", "Tool failed", message);
 }
+
+function checkConfirmation(args, action) {
+  if (args.confirm !== true) {
+    return localError(
+      "confirmation_required",
+      `Refused: ${action} needs confirm: true`,
+      `${action} changes the account (money or live proxy state). Ask the user, then call again with confirm: true and an idempotency_key.`
+    );
+  }
+  const key = IdempotencyKey.safeParse(args.idempotency_key);
+  if (!key.success) {
+    return localError(
+      "idempotency_key_required",
+      `Refused: ${action} needs an idempotency_key`,
+      "Pass a caller-chosen unique string (1..255 printable ASCII chars, e.g. a UUID). Reuse the same key only to retry the identical request."
+    );
+  }
+  return null;
+}
+
+function defineTool(def) {
+  return def;
+}
+var READ_ONLY = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false
+};
+var MUTATING = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false
+};
+
+var TOPUP_METHODS = TopupPaymentMethod.options;
+var createAccount = defineTool({
+  name: "create_account",
+  title: "Create an account",
+  description: "Create a Portproof account without email or password and get its first API key (POST /v1/accounts). Requires confirm: true, accept_terms: true and an idempotency_key; refused otherwise. Accepting the terms stays with a person: set accept_terms only when the account holder has accepted the terms of service, never on your own. The answer holds api_key, shown once: it holds every scope and is the only credential of the account. Tell the user to store it at once as PORTPROOF_API_KEY in this server's configuration; this server uses it for every later call until it stops. Refused (api_key_already_set) when this server already has a key, unless new_account is true. The API keeps no replay for this call: calling again makes a second, empty account. Until a first payment has succeeded the account can only pay and look around (create_topup, get_payment, get_wallet); other calls answer account_not_activated. No API key needed.",
+  inputSchema: CreateAccountInput,
+  annotations: { ...MUTATING, idempotentHint: false },
+  run: async (args, ctx) => {
+    const refusal = checkConfirmation(args, "create_account");
+    if (refusal) return refusal;
+    if (args.accept_terms !== true) {
+      return localError(
+        "terms_acceptance_required",
+        "Refused: create_account needs accept_terms: true",
+        "Ask the account holder to accept the terms of service (https://portproof.org/legal/terms), then call again with accept_terms: true."
+      );
+    }
+    if (ctx.api.hasApiKey && args.new_account !== true) {
+      return localError(
+        "api_key_already_set",
+        "Refused: this server already has an API key",
+        "Use the account of that key (create_topup adds funds). To make a separate new account anyway, ask the user and call again with new_account: true; its key then replaces the current one until this server stops."
+      );
+    }
+    const out = await ctx.api.createAccount({ accept_terms: true, client: USER_AGENT });
+    ctx.api.useApiKey(out.api_key);
+    return jsonResult({
+      api_key: out.api_key,
+      store_as: "PORTPROOF_API_KEY",
+      customer_id: out.customer.id,
+      project_id: out.project_id,
+      key: out.key,
+      start: out.start,
+      note: "api_key is shown once and cannot be read again: the user stores it now as PORTPROOF_API_KEY in this MCP server's configuration or a secret store. This server uses it until it stops. Without a recovery email a lost key is a lost balance. Next: create_topup (a person opens the payment link and pays), then get_payment until status is succeeded."
+    });
+  }
+});
+var createTopup = defineTool({
+  name: "create_topup",
+  title: "Top up the wallet",
+  description: "Open a wallet top-up (POST /v1/wallet/topup) and return its payment link (redirect_url) and payment_id. This server cannot pay: a person opens redirect_url once and pays by card or crypto; then poll get_payment with payment_id until status is succeeded, and the wallet credit is there for buy_traffic. Requires confirm: true and an idempotency_key; refused otherwise. The same idempotency_key with the same amount and method returns the same top-up and link (no second payment page); a refusal is not kept under the key. When payment_method is missing or not usable now, nothing is opened and the answer lists the methods usable now. After insufficient_funds, top up at least its shortfall_cents. Needs an API key with ports:write.",
+  inputSchema: CreateTopupInput,
+  annotations: MUTATING,
+  run: async (args, ctx) => {
+    const refusal = checkConfirmation(args, "create_topup");
+    if (refusal) return refusal;
+    const { methods, kinds } = await ctx.api.getCheckoutMethods();
+    const usable = methods.filter((m) => TOPUP_METHODS.includes(m));
+    if (args.payment_method === void 0 || !usable.includes(args.payment_method)) {
+      const named = usable.map((m) => kinds[m] ? `${m} (${kinds[m]})` : m);
+      return localError(
+        "validation_failed",
+        "Choose a payment method usable now",
+        usable.length > 0 ? `payment_method must be one of: ${named.join(", ")}. Nothing was opened.` : "No top-up payment method is usable right now. Nothing was opened."
+      );
+    }
+    const out = await ctx.api.createTopup(
+      { amount_cents: args.amount_cents, payment_method: args.payment_method },
+      args.idempotency_key
+    );
+    const payTo = out.method === "bank_transfer" ? { bank: out.bank } : { redirect_url: out.redirect_url };
+    return jsonResult({
+      payment_id: out.topup.id,
+      status: out.topup.status,
+      amount_cents: out.topup.amount_cents,
+      currency: out.topup.currency,
+      method: out.method,
+      ...payTo,
+      note: "A person pays this once: give the user redirect_url to open (or the bank details); this server cannot pay it. Then call get_payment with payment_id until status is succeeded; failed is not final (a card refused on the page may still be paid there), so keep polling; expired means the page closed unpaid, so top up again with a new idempotency_key."
+    });
+  }
+});
+var getPayment = defineTool({
+  name: "get_payment",
+  title: "Get a payment",
+  description: "One payment of the account by id (GET /v1/payments/{id}), such as payment_id from create_topup: kind, status (pending, succeeded, failed, refunded or expired), amount_cents, currency, method, redirect_url while it is pending, order_id, created_at, confirmed_at, refused_tries (card tries refused on the payment page, 0 when none; counted since the field was added) and last_refused_at (the latest of them, or null). Poll it a few seconds apart after the person opens the payment link. Needs an API key with billing:read.",
+  inputSchema: PaymentIdInput,
+  annotations: READ_ONLY,
+  run: async (args, ctx) => jsonResult(await ctx.api.getPayment(args.payment_id))
+});
+var getWallet = defineTool({
+  name: "get_wallet",
+  title: "Get the wallet",
+  description: "The wallet of the account (GET /v1/wallet): balance_cents (account credit in euros, separate from the GB balance; buy_traffic, buy_port and renew_port pay from it), cap_cents and the latest ledger entries. Needs an API key with billing:read.",
+  inputSchema: EmptyInput,
+  annotations: READ_ONLY,
+  run: async (_args, ctx) => jsonResult(await ctx.api.getWallet())
+});
 
 var TOOL_NAMES = [
   "get_pricing",
@@ -1248,7 +1797,15 @@ var TOOL_NAMES = [
   "list_countries",
   "build_proxy_url",
   "buy_traffic",
-  "test_connection"
+  "test_connection",
+  "create_account",
+  "create_topup",
+  "get_payment",
+  "get_wallet",
+  "create_ticket",
+  "list_tickets",
+  "get_ticket",
+  "reply_ticket"
 ];
 
 var regionNames = new Intl.DisplayNames(["en"], { type: "region" });
@@ -1367,22 +1924,6 @@ function passportView(passport) {
   return view;
 }
 
-function defineTool(def) {
-  return def;
-}
-var READ_ONLY = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: false
-};
-var MUTATING = {
-  readOnlyHint: false,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: false
-};
-
 var getPassport = defineTool({
   name: "get_passport",
   title: "Get port details",
@@ -1423,25 +1964,6 @@ var getReceipt = defineTool({
     return jsonResult({ receipt, signature });
   }
 });
-
-function checkConfirmation(args, action) {
-  if (args.confirm !== true) {
-    return localError(
-      "confirmation_required",
-      `Refused: ${action} needs confirm: true`,
-      `${action} changes the account (money or live proxy state). Ask the user, then call again with confirm: true and an idempotency_key.`
-    );
-  }
-  const key = IdempotencyKey.safeParse(args.idempotency_key);
-  if (!key.success) {
-    return localError(
-      "idempotency_key_required",
-      `Refused: ${action} needs an idempotency_key`,
-      "Pass a caller-chosen unique string (1..255 printable ASCII chars, e.g. a UUID). Reuse the same key only to retry the identical request."
-    );
-  }
-  return null;
-}
 
 var PRICE_TABLE_SKUS = new Set(SkuSchema.options);
 function isPriceTableSku(sku) {
@@ -1615,13 +2137,13 @@ var setRotationSchedule = defineTool({
 var renewPort = defineTool({
   name: "renew_port",
   title: "Renew a port",
-  description: "Private mobile ports: renew one port for one more term now, paid from the wallet. Read get_port first: renewal.can_renew says whether it can be renewed now and renewal.price_cents what one more term costs. A Partner network port is renewed on the network first and ends_at is the end it confirmed; there is no grace period after a term ends. CHARGES MONEY: requires confirm: true and an idempotency_key; refused otherwise. Errors: insufficient_funds (402, nothing charged: the user tops up the wallet in the dashboard), conflict (409, for example while an earlier renewal is still being confirmed), supply_source_error (502, the renewal was refused and the charge refunded). Returns ends_at and cost_cents.",
+  description: "Private mobile ports: renew one port for one more term now, paid from the wallet. Read get_port first: renewal.can_renew says whether it can be renewed now and renewal.price_cents what one more term costs; pass its subscription.ends_at as expected_ends_at so a term the auto-renew already extended is not bought twice (conflict, 409, nothing charged: read the port again, then use a new key). A Partner network port is renewed on the network first and ends_at is the end it confirmed; there is no grace period after a term ends. CHARGES MONEY: requires confirm: true and an idempotency_key; refused otherwise. Errors: insufficient_funds (402, nothing charged: the user tops up the wallet in the dashboard), conflict (409, for example while an earlier renewal is still being confirmed), supply_source_error (502, the renewal was refused and the charge refunded). A refusal (4xx) stays stored under its idempotency_key for 24 h: after a refusal, fix the cause (for example a wallet top-up) and renew with a new key. Returns ends_at and cost_cents.",
   inputSchema: RenewPortInput,
   annotations: MUTATING,
   run: async (args, ctx) => {
     const refusal = checkConfirmation(args, "renew_port");
     if (refusal) return refusal;
-    const subscription = await ctx.api.renewPort(args.port_id, args.idempotency_key);
+    const subscription = await ctx.api.renewPort(args.port_id, args.idempotency_key, args.expected_ends_at);
     return jsonResult({
       port_id: args.port_id,
       renewed: true,
@@ -1667,7 +2189,7 @@ var getPricing = defineTool({
 var searchInventory = defineTool({
   name: "search_inventory",
   title: "Search inventory",
-  description: "Private mobile ports (dedicated mobile ports): available Own network ports per country / site / carrier, with the number available and whether new ports are wait-listed. Use the returned carrier_id to pin a carrier in buy_port. Partner network ports are not listed here: get_pricing lists the ones on sale for you. No API key needed.",
+  description: "Private mobile ports (dedicated mobile ports): available Own network ports per country / site / carrier, with the number available and whether new ports are wait-listed. Use the returned carrier_id to pin a carrier in buy_port. Partner network ports are not listed here: get_pricing lists the ones on sale for you, and no stock count is published for them (a listed SKU can be ordered; the web shop checks the real stock before payment). No API key needed.",
   inputSchema: SearchInventoryInput,
   annotations: READ_ONLY,
   run: async (args, ctx) => {
@@ -1713,6 +2235,64 @@ var getStatus = defineTool({
   run: async (_args, ctx) => jsonResult(await ctx.api.getStatus())
 });
 
+var NO_SECRETS = `Never paste passwords, API keys or proxy credentials: secret-shaped text is stored as ${SUPPORT_SECRET_MASK}.`;
+var REPLAY = "Requires confirm: true and an idempotency_key, refused otherwise; the key is sent as client_message_id, so the same key with the same text returns the stored message instead of a second one.";
+var UNAVAILABLE = "Support tickets may be unavailable: then not_found.";
+var createTicket = defineTool({
+  name: "create_ticket",
+  title: "Open a support ticket",
+  description: `Open a support ticket (POST /v1/support/tickets) when something still fails after paying, instead of retrying calls blindly: say what you did, what you expected and the error code you got, and pass the ids involved as refs. We answer within one business day, in the ticket: read the answer with get_ticket. The answer holds the ticket (id, number such as T-0001, status) and its first message. ${REPLAY} ${NO_SECRETS} Per account: ${SUPPORT_LIMITS.new_tickets_per_day} new tickets a day and ${SUPPORT_LIMITS.messages_per_hour} messages an hour (rate_limited), ${SUPPORT_LIMITS.open_tickets} tickets that are not solved (conflict). ${UNAVAILABLE} Needs an API key with support:write; until a first payment has succeeded the account gets account_not_activated, and a key made without the support scopes gets insufficient_scope.`,
+  inputSchema: CreateTicketInput,
+  annotations: MUTATING,
+  run: async (args, ctx) => {
+    const refusal = checkConfirmation(args, "create_ticket");
+    if (refusal) return refusal;
+    return jsonResult(
+      await ctx.api.createTicket({
+        topic: args.topic,
+        subject: args.subject,
+        text: args.text,
+        refs: args.refs,
+        client_message_id: args.idempotency_key
+      })
+    );
+  }
+});
+var listTickets = defineTool({
+  name: "list_tickets",
+  title: "List support tickets",
+  description: `The account's support tickets, newest activity first (GET /v1/support/tickets): id, number, subject, topic, status (open = waiting for our answer, waiting_customer = we answered, solved), unread (a reply not read yet), refs, created_at, last_message_at and solved_at; next_cursor for the next page. ${UNAVAILABLE} Needs an API key with support:read.`,
+  inputSchema: ListTicketsInput,
+  annotations: READ_ONLY,
+  run: async (args, ctx) => jsonResult(await ctx.api.listTickets(args))
+});
+var getTicket = defineTool({
+  name: "get_ticket",
+  title: "Read a support ticket",
+  description: `One support ticket and its thread, oldest first (GET /v1/support/tickets/{id} and its messages): ticket, messages (author, text, secret_hidden, and event rows for status changes) and has_more. Pass after (the id of the last message you have) to read only newer ones. Reading here does not clear the unread mark. ${UNAVAILABLE} Needs an API key with support:read.`,
+  inputSchema: GetTicketInput,
+  annotations: READ_ONLY,
+  run: async (args, ctx) => {
+    const [found, thread] = await Promise.all([
+      ctx.api.getTicket(args.ticket_id),
+      ctx.api.listTicketMessages(args.ticket_id, { after: args.after, limit: args.limit })
+    ]);
+    return jsonResult({ ticket: found.ticket, messages: thread.data, has_more: thread.has_more });
+  }
+});
+var replyTicket = defineTool({
+  name: "reply_ticket",
+  title: "Write in a support ticket",
+  description: `Write in one of the account's support tickets (POST /v1/support/tickets/{id}/messages), to answer our question or add what changed; a solved ticket opens again. The answer holds the ticket and the stored message. ${REPLAY} ${NO_SECRETS} Per account: ${SUPPORT_LIMITS.messages_per_hour} messages an hour (rate_limited). ${UNAVAILABLE} Needs an API key with support:write.`,
+  inputSchema: ReplyTicketInput,
+  annotations: MUTATING,
+  run: async (args, ctx) => {
+    const refusal = checkConfirmation(args, "reply_ticket");
+    if (refusal) return refusal;
+    return jsonResult(await ctx.api.replyTicket(args.ticket_id, { text: args.text, client_message_id: args.idempotency_key }));
+  }
+});
+
 var MASK = "********";
 var getTraffic = defineTool({
   name: "get_traffic",
@@ -1753,7 +2333,7 @@ var buildProxyUrl = defineTool({
 var buyTraffic = defineTool({
   name: "buy_traffic",
   title: "Buy proxy traffic",
-  description: "Buy whole GB of shared proxy traffic (or the one-off trial; get_pricing, field traffic.trial, gives its GB and price) from the wallet balance. CHARGES MONEY: requires confirm: true, accept_terms: true (the user accepts the terms, the acceptable-use policy and the immediate start of the service; ask them) and an idempotency_key; refused otherwise. Needs an API key with ports:write. The server prices the order from the tier table (see get_pricing, field traffic); the GB are added to the same balance and credentials. Validity is what get_traffic reports: limits.validity_days 0 means GB never expire. Fails with insufficient_funds (402) when the wallet is too low (this server cannot add funds: the user tops up the wallet in the dashboard), trial_already_used (409), idempotency_conflict (409) when the idempotency_key was already used for a different purchase. A refused purchase stays stored under its idempotency_key for 24 h: after fixing the cause (for example a wallet top-up), buy with a new key. Returns the order with gb and cost_cents as the server recorded them.",
+  description: "Buy whole GB of shared proxy traffic (or the one-off trial; get_pricing, field traffic.trial, gives its GB and price) from the wallet balance. CHARGES MONEY: requires confirm: true, accept_terms: true (the user accepts the terms, the acceptable-use policy and the immediate start of the service; ask them) and an idempotency_key; refused otherwise. Needs an API key with ports:write. The server prices the order from the tier table (see get_pricing, field traffic); the GB are added to the same balance and credentials. Validity is what get_traffic reports: limits.validity_days 0 means GB never expire. Fails with insufficient_funds (402) when the wallet is too low: its shortfall_cents is what is missing and its next names the top-up, so open one with create_topup for at least that much and give the user the payment link (this server cannot pay it); trial_already_used (409), idempotency_conflict (409) when the idempotency_key was already used for a different purchase. A refused purchase stays stored under its idempotency_key for 24 h: after fixing the cause (for example a wallet top-up), buy with a new key. Returns the order with gb and cost_cents as the server recorded them.",
   inputSchema: BuyTrafficInput,
   annotations: MUTATING,
   run: async (args, ctx) => {
@@ -1859,7 +2439,15 @@ var TOOLS = [
   listCountries,
   buildProxyUrl,
   buyTraffic,
-  testConnection
+  testConnection,
+  createAccount,
+  createTopup,
+  getPayment,
+  getWallet,
+  createTicket,
+  listTickets,
+  getTicket,
+  replyTicket
 ];
 var registered = new Set(TOOLS.map((t) => t.name));
 for (const name of TOOL_NAMES) {
@@ -1873,10 +2461,12 @@ var INSTRUCTIONS = [
   "Traffic tools: get_traffic (balance, expiry, limits), list_countries (devices online now per pool), build_proxy_url (username, URL and code snippets; the password stays masked unless reveal_password is true), test_connection (one request through the gateway: exit IP and latency; exit_country is normally null because the exit country is not checked; never report the requested country as the exit country), buy_traffic (wallet purchase of whole GB or the one-off trial; the tier prices and the trial's GB and price come from get_pricing, field traffic: quote those numbers, never remembered ones).",
   `Private mobile ports (dedicated mobile ports: one mobile device reserved for the organisation for a rental term, priced per device and term and separate from the shared GB balance; the device's mobile IP can change) are sold while the shop lists them: get_pricing (field skus) says what is on sale now and lists the SKUs the caller may buy, so check it rather than assuming ports can be bought; search_inventory and quote work without a key, and list_ports, get_port, rotate, set_rotation_schedule, renew_port, set_auto_renew, get_passport, get_receipt and get_usage work on the ports the organisation holds. Every port states its supply: "signed" evidence means Own network (each rotation record is signed on the device), "observed" evidence means Partner network (recorded by our monitoring and signed by the control plane key); never describe a Partner network port as signed on the device. Name a port by its label (country, carrier, port id) and say only "Partner network" about where a Partner network port runs.`,
   'Partner network ports are bought in the web shop, one SKU per term (buy_via "cart" in get_pricing): quote and buy_port answer them with shop_url and never charge. Their HTTP and SOCKS5 connections may differ in host, port, login and password: give the user proxy_urls from get_port, never a URL assembled from one set. rotation_url is the Portproof link that rotates the IP when fetched. They renew from the wallet: renewal in get_port says what one more term costs and whether it can be renewed now; auto-renew off means the port ends at the end of its term. GB never expire while validity_days is 0; port terms do end.',
-  "Read tools (get_pricing, search_inventory, quote, list_ports, get_port, get_passport, get_receipt, get_usage, get_status, get_traffic, list_countries, build_proxy_url) are safe to call freely; test_connection uses a few kilobytes of the balance and is limited to 6 per minute.",
-  "buy_traffic, buy_port and renew_port charge money, rotate and set_rotation_schedule change live proxy state and set_auto_renew changes the subscription: they are refused unless called with confirm: true and an idempotency_key. buy_traffic also needs accept_terms: true, which records that the user accepts the terms, the acceptable-use policy and the immediate start of the service. Ask the user before setting confirm: true or accept_terms: true, and reuse the same idempotency_key only to retry the identical request. buy_traffic, buy_port and renew_port pay from the wallet (account credit in euros, separate from the GB balance); this server cannot add funds, so on insufficient_funds tell the user to top up the wallet in the dashboard (https://portproof.org/app/wallet).",
-  'Every response is compact JSON. Successful purchases include cost_cents. Errors are {"error": {code, status, title, detail}} using the API problem codes (insufficient_funds, trial_already_used, traffic_not_purchased, no_inventory, use_cart, port_cooldown with retry_after, conflict, insufficient_scope, not_found, validation_failed, ...) plus local codes such as not_on_sale.',
-  "get_pricing, search_inventory, quote, get_status and list_countries work without an API key; everything else needs PORTPROOF_API_KEY. Key scopes are enforced: get_traffic, list_ports, get_port, get_passport, get_receipt and get_usage need ports:read (get_traffic shows connection details only with ports:write); build_proxy_url, test_connection, buy_traffic, buy_port, rotate, set_rotation_schedule, renew_port and set_auto_renew need ports:write (rotate also needs ports:read to follow a rotation still pending); a missing scope answers insufficient_scope."
+  "Account and wallet tools: create_account makes an account without email and returns its API key once (the user stores it as PORTPROOF_API_KEY; this server uses it until it stops); create_topup opens a wallet top-up and returns its payment link and payment_id; get_payment reads a payment by id (poll it until status is succeeded); get_wallet reads the wallet balance and ledger. Paying needs a person once: they open the payment link and pay by card or crypto; this server cannot pay it.",
+  "Support tickets: when something still fails after paying (a payment that does not settle, GB not delivered, a test that keeps failing), open a ticket with create_ticket instead of retrying calls blindly; we answer within one business day, in the ticket. get_ticket reads the answer, reply_ticket writes in the ticket, list_tickets lists them. Never put passwords, API keys or proxy credentials in a ticket.",
+  "Read tools (get_pricing, search_inventory, quote, list_ports, get_port, get_passport, get_receipt, get_usage, get_status, get_traffic, list_countries, build_proxy_url, get_payment, get_wallet, list_tickets, get_ticket) are safe to call freely; test_connection uses a few kilobytes of the balance and is limited to 6 per minute.",
+  "buy_traffic, buy_port and renew_port charge money, create_topup opens a payment, create_account makes an account, rotate and set_rotation_schedule change live proxy state, set_auto_renew changes the subscription and create_ticket and reply_ticket write to support: they are refused unless called with confirm: true and an idempotency_key. buy_traffic also needs accept_terms: true, which records that the user accepts the terms, the acceptable-use policy and the immediate start of the service; create_account needs accept_terms: true, set only when the account holder has accepted the terms of service. Accepting the terms stays with a person: ask the user before setting confirm: true or accept_terms: true, and reuse the same idempotency_key only to retry the identical request. buy_traffic, buy_port and renew_port pay from the wallet (account credit in euros, separate from the GB balance). This server can open a payment link but cannot pay: on insufficient_funds call create_topup for at least shortfall_cents (the error's next field names the top-up), give the user the link to pay, then poll get_payment; the user can also top up in the dashboard (https://portproof.org/app/wallet).",
+  'Every response is compact JSON. Successful purchases include cost_cents. Errors are {"error": {code, status, title, detail}} using the API problem codes (insufficient_funds with shortfall_cents, account_not_activated, trial_already_used, traffic_not_purchased, no_inventory, use_cart, port_cooldown with retry_after, conflict, insufficient_scope, not_found, validation_failed, ...) plus local codes such as not_on_sale and api_key_already_set; next, when present, names the call to make next.',
+  "get_pricing, search_inventory, quote, get_status, list_countries and create_account work without an API key; everything else needs PORTPROOF_API_KEY (or the key create_account returned). Key scopes are enforced: get_traffic, list_ports, get_port, get_passport, get_receipt and get_usage need ports:read (get_traffic shows connection details only with ports:write); build_proxy_url, test_connection, buy_traffic, buy_port, rotate, set_rotation_schedule, renew_port, set_auto_renew and create_topup need ports:write (rotate also needs ports:read to follow a rotation still pending); get_payment and get_wallet need billing:read; list_tickets and get_ticket need support:read; create_ticket and reply_ticket need support:write; the key from create_account holds every scope; a missing scope answers insufficient_scope."
 ].join(" ");
 function createServer(ctx) {
   const server = new McpServer(

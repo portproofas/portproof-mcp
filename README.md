@@ -11,17 +11,19 @@ client. Mobile 4G/5G and residential traffic share one prepaid balance.
 
 [Website](https://portproof.org) · [Setup guide](https://portproof.org/guides/proxy-mcp-server-for-ai-agents) · [Documentation](https://portproof.org/docs#mcp) · [npm](https://www.npmjs.com/package/@portproof/mcp) · [Status](https://portproof.org/status)
 
-Local stdio server · Node.js 20+ · MIT · `@portproof/mcp@0.2.4`
+Local stdio server · Node.js 20+ · MIT · `@portproof/mcp@0.2.6`
 
 ## From settings to a connection
 
 | Your workflow | MCP tools |
 | --- | --- |
+| Create an account and add funds with your confirmation | `create_account`, `create_topup`, `get_payment`, `get_wallet` |
 | Check pricing and current coverage | `get_pricing`, `list_countries`, `get_status` |
 | See your remaining traffic | `get_traffic` |
 | Choose HTTP or SOCKS5, country and rotation | `build_proxy_url` |
 | Test a connection | `test_connection` |
 | Buy traffic with your confirmation | `buy_traffic` |
+| Open a support ticket when something still fails | `create_ticket`, `list_tickets`, `get_ticket`, `reply_ticket` |
 
 Both pools are shared. A sticky session prefers the same device but does not
 reserve it, and its IP address may still change.
@@ -40,7 +42,7 @@ The same stdio config works in other MCP clients such as Kimi Code CLI.
   "mcpServers": {
     "portproof": {
       "command": "npx",
-      "args": ["-y", "@portproof/mcp@0.2.4"]
+      "args": ["-y", "@portproof/mcp@0.2.6"]
     }
   }
 }
@@ -65,7 +67,7 @@ in a project repository. Check the server in Cursor's MCP settings.
 Register Portproof in your personal configuration:
 
 ```sh
-claude mcp add --transport stdio --scope user portproof -- npx -y @portproof/mcp@0.2.4
+claude mcp add --transport stdio --scope user portproof -- npx -y @portproof/mcp@0.2.6
 claude mcp get portproof
 ```
 
@@ -83,7 +85,7 @@ use this account-enabled configuration:
   "mcpServers": {
     "portproof": {
       "command": "npx",
-      "args": ["-y", "@portproof/mcp@0.2.4"],
+      "args": ["-y", "@portproof/mcp@0.2.6"],
       "env": {
         "PORTPROOF_API_KEY": "YOUR_PORTPROOF_API_KEY"
       }
@@ -96,11 +98,15 @@ Keep the real value in your MCP client's private configuration or secret store.
 Never commit it to a repository or put it into a prompt. Reading the balance and your
 ports requires `ports:read`; building proxy URLs, testing connections, buying and
 changing things require `ports:write` (`rotate` also uses `ports:read` to follow a
-pending rotation). `get_pricing`, `search_inventory`, `quote`, `get_status` and
-`list_countries` need no key.
+pending rotation); `create_topup` requires `ports:write`, and `get_wallet` and
+`get_payment` require `billing:read`. `get_pricing`, `search_inventory`, `quote`,
+`get_status`, `list_countries` and `create_account` need no key.
 
-No account yet? An agent can create one and its key over HTTP: the steps are in
-the [npm README](https://www.npmjs.com/package/@portproof/mcp) and the
+No account yet? `create_account` makes one without email once you have accepted the
+[terms](https://portproof.org/legal/terms), and returns its API key once: store it as
+`PORTPROOF_API_KEY` in the private configuration below. The running server uses it
+until it stops. The same steps over HTTP are in the
+[npm README](https://www.npmjs.com/package/@portproof/mcp) and the
 [reference for LLMs](https://portproof.org/llms-full.txt).
 
 For Claude Desktop and Cursor, update the same personal configuration file used
@@ -119,11 +125,13 @@ The server runs locally. The API URL above is **not a hosted MCP endpoint**.
 
 Keys act on real account credit; there is no sandbox selected by a key prefix.
 `buy_traffic` and `renew_port` pay from the wallet (account credit in
-euros, separate from the GB balance). This server cannot add funds: a person tops
-up the wallet in the [dashboard](https://portproof.org/app/wallet) or on the
-payment page that `POST /v1/wallet/topup` returns.
-Connection tests use a small amount of traffic. Purchases require `confirm: true`
-and an `idempotency_key`; traffic purchases also require `accept_terms: true`.
+euros, separate from the GB balance). This server can open a payment link but
+cannot pay it: `create_topup` returns the link, a person opens it once and pays,
+and `get_payment` reports when the payment has succeeded. A person can also top up
+in the [dashboard](https://portproof.org/app/wallet).
+Connection tests use a small amount of traffic. Purchases, top-ups, new accounts and support messages
+require `confirm: true` and an `idempotency_key`; traffic purchases and new accounts
+also require `accept_terms: true`, which stays with a person.
 The server instructs the client to ask before confirming those actions.
 Passwords in generated proxy URLs stay masked unless explicitly requested.
 
@@ -138,7 +146,7 @@ traffic.
 
 ## About this repository
 
-This is a **release mirror** of `@portproof/mcp` **0.2.4**, containing the published
+This is a **release mirror** of `@portproof/mcp` **0.2.6**, containing the published
 JavaScript bundle. The shop and original TypeScript development workspace remain
 private. [Release provenance](release-provenance.json) records the npm tarball
 integrity and published file hashes.

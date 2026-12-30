@@ -17,6 +17,8 @@ const expectedTools = [
   'get_port', 'rotate', 'set_rotation_schedule', 'renew_port', 'set_auto_renew',
   'get_passport', 'get_receipt', 'get_usage', 'get_status', 'get_traffic',
   'list_countries', 'build_proxy_url', 'buy_traffic', 'test_connection',
+  'create_account', 'create_topup', 'get_payment', 'get_wallet',
+  'create_ticket', 'list_tickets', 'get_ticket', 'reply_ticket',
 ];
 
 test('mirrored files match the published release hashes', () => {
@@ -60,7 +62,7 @@ test('stdio discovery and purchase guards', { timeout: 20_000 }, async (t) => {
   transport.stderr?.resume();
   await client.connect(transport);
 
-  await t.test('lists the 19 published tools', async () => {
+  await t.test('lists the 27 published tools', async () => {
     assert.equal(client.getServerVersion()?.version, manifest.version);
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map(({ name }) => name).sort(), [...expectedTools].sort());

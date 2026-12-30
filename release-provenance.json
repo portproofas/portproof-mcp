@@ -1,14 +1,14 @@
 {
   "name": "@portproof/mcp",
-  "version": "0.2.4",
-  "tarball": "https://registry.npmjs.org/@portproof/mcp/-/mcp-0.2.4.tgz",
-  "integrity": "sha512-ZlSolzEK0PumX7ZF9tEulbk3DV4PONA3QkMuaj1uUc008Iqmxzs4BrdOR3R3MJ71833EIg2QegsST56rDmLZdg==",
+  "version": "0.2.6",
+  "tarball": "https://registry.npmjs.org/@portproof/mcp/-/mcp-0.2.6.tgz",
+  "integrity": "sha512-+HnhKLMcejVKEPqhtHhyJLaIxqhBHMVqIjKm93IPGtaN0uhEiDS3V5kh3LyrBRxVEQ45pdF5xsEPaq54FHt2JA==",
   "published_file_sha256": {
     "LICENSE": "24b2af2fd0d305cc0994e929ef0df619f138ac60af0019306881533e01b5f756",
-    "dist/index.js": "d2539f5e56a748bd0cb4d0638fd5abf52fadd20dba8043f11c8eb256e6feb7f3",
-    "package.json": "d7c26d949ea341439a9ad95485c162365154af1effb97c158899d5b5a4b08ffb",
-    "README.md": "e4f2e67678e8e9ea1f416811255b5d800417adafcb73b032f16cf16be23aca46",
-    "llms.txt": "d7d6028b7f196e9dc826468627c761b8f22ebc7320df6f7c789efbd59d9a940f"
+    "dist/index.js": "10823df92a0576ed0ceee9ba655b81891a73efa016e36e6446d52ed54fb9aed2",
+    "package.json": "fac98de9933e1fa4b5f30abc5a88f56b4bb5237fb210c174a1ad6f605ae9d01a",
+    "README.md": "2b7af09b998a9be284ed8ac4e16beb01f9b8caefb0fd29b70c837fabfb9009b5",
+    "llms.txt": "029ff3eb6b098acfc3f7099aeb1dbfa703b2a759758f6c6e8c366b9603f13245"
   },
   "notes": "dist/index.js, LICENSE, llms.txt and upstream-package.json retain the published bytes. README.md, Dockerfile, .dockerignore, glama.json, package.json, package-lock.json and server.json are maintained for this release mirror."
 }
