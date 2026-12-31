@@ -4,10 +4,11 @@
 
 [![MCP Badge](https://lobehub.com/badge/mcp/portproofas-portproof-mcp)](https://lobehub.com/mcp/portproofas-portproof-mcp)
 
-**Connect your agent to Portproof.**
+**Buy and manage mobile and residential proxies from Claude, Cursor or any other MCP client.**
 
-Check your GB balance, choose a pool and build a proxy connection from your MCP
-client. Mobile 4G/5G and residential traffic share one prepaid balance.
+Create an account, open a top-up, buy traffic by the GB, build proxy URLs and test
+them. A person pays on the payment page, and every purchase needs a confirmation.
+Mobile 4G/5G and residential traffic share one prepaid balance.
 
 [Website](https://portproof.org) · [Setup guide](https://portproof.org/guides/proxy-mcp-server-for-ai-agents) · [Documentation](https://portproof.org/docs#mcp) · [npm](https://www.npmjs.com/package/@portproof/mcp) · [Status](https://portproof.org/status)
 
